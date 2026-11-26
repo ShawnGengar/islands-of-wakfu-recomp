@@ -1,0 +1,54 @@
+[main]
+file_path = "../extracted/default.xex"
+out_directory_path = "../src/recomp/generated"
+switch_table_file_path = "wakfu_switch_tables.toml"
+
+skip_lr = true
+skip_msr = true
+ctr_as_local = true
+xer_as_local = true
+reserved_as_local = true
+cr_as_local = true
+non_argument_as_local = false
+non_volatile_as_local = false
+
+savegprlr_14_address = 0x823D6FA0
+restgprlr_14_address = 0x823D6FF0
+savefpr_14_address = 0x823D7050
+restfpr_14_address = 0x823D709C
+savevmx_14_address = 0x823D70F0
+restvmx_14_address = 0x823D7388
+savevmx_64_address = 0x823D7184
+restvmx_64_address = 0x823D741C
+setjmp_address = 0x823DDD80
+longjmp_address = 0x823DE330
+
+functions = [
+    { address = 0x82148D20, size = 0x2E4 },
+    { address = 0x82162048, size = 0x110 },
+    { address = 0x821E7400, size = 0x108 },
+    { address = 0x8225AC70, size = 0x188 },
+    { address = 0x8225ADF8, size = 0x20 },
+    { address = 0x8225F818, size = 0x18C },
+    { address = 0x822F3670, size = 0x124 },
+    { address = 0x822F38C8, size = 0xD0 },
+    { address = 0x822F3998, size = 0x25C },
+    { address = 0x82327CA0, size = 0xE0 },
+    { address = 0x823DDD80, size = 0x2CC },
+    { address = 0x823FC858, size = 0x224 },
+    { address = 0x8246EA30, size = 0x110 },
+    { address = 0x824BAB08, size = 0x80 },
+    { address = 0x824BAB88, size = 0x48 },
+    { address = 0x825A91D0, size = 0x68 },
+    { address = 0x825A9238, size = 0x64 },
+    { address = 0x825A92A0, size = 0x5C },
+    { address = 0x825A9300, size = 0x198 },
+    { address = 0x825A9498, size = 0x16C },
+]
+
+invalid_instructions = [
+    { data = 0x00000000, size = 4 },
+    { data = 0x823E0030, size = 8 },
+    { data = 0x823EFCA0, size = 8 },
+    { data = 0x8262518C, size = 8 },
+]

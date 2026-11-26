@@ -1,0 +1,36 @@
+# Container Xbox 360 originale e file estratti/decriptati (asset proprietari)
+/Islands of Wakfu (World) (XBLA)/
+/extracted/
+/saves/
+
+# Configurazione e file operativi locali
+/wakfu_config.json
+/--capture-out
+/CMakeUserPresets.json
+/AGENTS.md
+/CLAUDE.md
+
+# Directory di build e output generati
+/build/
+/build-*/
+/dist/
+/out/
+/third_party/XenonRecomp/
+/third_party/XenosRecomp/
+/src/recomp/generated/
+/test_*.png
+/capture_*.png
+
+# Artefatti binari e asset di gioco sparsi
+*.pe
+*.xex
+*.xzp
+*.xwb
+*.xsb
+*.wmv
+
+# Cache Python e IDE
+__pycache__/
+*.pyc
+.vs/
+.vscode/
