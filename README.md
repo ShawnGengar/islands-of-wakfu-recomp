@@ -1,5 +1,7 @@
 # Islands of Wakfu — Static PC Recompilation
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 Native Windows x64 static recompilation of **Islands of Wakfu** (Xbox 360 XBLA, Title ID `0x584109AA`), built with **XenonRecomp** (PowerPC-to-C++ translation), **XenosRecomp** (Xbox 360 shader translation to HLSL/SPIR-V), a custom **Vulkan 1.3** renderer, **WASAPI + FFmpeg XMA2** audio playback, and a themed native Win32/GDI+ launcher (`wakfu_launcher.exe`).
 
 > **Legal Notice / Zero Game Assets Included**  
@@ -21,11 +23,11 @@ Native Windows x64 static recompilation of **Islands of Wakfu** (Xbox 360 XBLA, 
 
 ## Quick Start (Portable Release)
 
-1. Download `IslandsOfWakfu-Recomp-v1.0.0-win64.zip` from **Releases** and extract it anywhere.
-2. Copy your legally owned *Islands of Wakfu* files into the `game/` folder:
+1. Install via **[RecompLauncher](https://recomplauncher.com)** (Easy Setup, configurable settings, and automatic save backups via [`recomplauncher.json`](recomplauncher.json)) **or** download `IslandsOfWakfu-Recomp-v1.0.1-Windows-x64.zip` from **Releases** and extract it anywhere.
+2. Copy your legally owned *Islands of Wakfu* files into the `game/` folder (or pick them when prompted by RecompLauncher):
    - **Option A**: The original Xbox 360 XBLA STFS container (e.g. the `584109AA` folder or `LIVE` container file), **or**
    - **Option B**: Already extracted files (`default.xex` + the `Media/` directory).
-3. Double-click **`wakfu_launcher.exe`**, adjust Video / Audio / Controls settings if desired, and click **GIOCA**.
+3. Launch from RecompLauncher, or double-click **`wakfu_launcher.exe`**, adjust Video / Audio / Controls settings if desired, and click **GIOCA**.
 
 **Requirements**: Windows 10 / Windows 11 (64-bit) with a Vulkan 1.3 compatible GPU and updated graphics drivers.
 
@@ -72,7 +74,7 @@ Native Windows x64 static recompilation of **Islands of Wakfu** (Xbox 360 XBLA, 
 
 ## Project Layout
 
-- `src/app/` — Entry point & CLI options (`--gpu`, `--headless`, `--config`, `--capture-frame`, etc.)
+- `src/app/` — Entry point & CLI options (`--gpu`, `--headless`, `--data`, `--game`, `--prepare`, `--config`, `--capture-frame`, etc.)
 - `src/config/` — Persistent JSON configuration (`wakfu_config.json`) and portable path resolution
 - `src/loader/` — XEX2/PE loader and native C++ STFS/AES-128 game-data preparation
 - `src/kernel/` — Recompiled Xbox 360 kernel (`xboxkrnl.exe`), XAM (`xam.xex`), VFS, and threading
