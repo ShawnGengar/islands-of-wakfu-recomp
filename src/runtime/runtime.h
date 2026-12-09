@@ -70,7 +70,8 @@ public:
 
     bool initialize(GuestMemory& memory,
                     const LoadedModuleInfo& module_info,
-                    FunctionTable& function_table);
+                    FunctionTable& function_table,
+                    const std::filesystem::path& game_dir_override = {});
     void shutdown();
 
     void register_all_hooks();

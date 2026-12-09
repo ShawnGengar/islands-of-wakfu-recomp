@@ -1,12 +1,16 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 
 namespace wakfu::log {
+
+bool set_log_file(const std::filesystem::path& path);
+void close_log_file();
 
 void info(const char* fmt, ...);
 void warn(const char* fmt, ...);

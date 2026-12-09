@@ -10,7 +10,9 @@
 #include "runtime/log.h"
 #include "runtime/runtime.h"
 
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <windows.h>
@@ -117,12 +119,14 @@ LONG WINAPI wakfu_unhandled_exception_filter(EXCEPTION_POINTERS* ep) {
 int main(int argc, char** argv) {
     std::filesystem::path pe_path;
     std::filesystem::path xex_path;
+    std::filesystem::path explicit_game_input;
     bool explicit_pe = false;
     bool explicit_xex = false;
     bool explicit_shader_cache = false;
     bool check_loader = false;
     bool headless = false;
     bool gpu_mode = false;
+    bool prepare_mode = false;
     bool max_frames_set = false;
     uint64_t max_frames = 5;
     wakfu::GpuRunOptions gpu_opts{};
@@ -143,6 +147,16 @@ int main(int argc, char** argv) {
         } else if (arg == "--config" && i + 1 < argc) {
             config_path = argv[++i];
             has_explicit_config = true;
+        } else if (arg == "--data" && i + 1 < argc) {
+            wakfu::set_data_dir_override(argv[++i]);
+        } else if (arg.rfind("--data=", 0) == 0) {
+            wakfu::set_data_dir_override(arg.substr(7));
+        } else if (arg == "--game" && i + 1 < argc) {
+            explicit_game_input = argv[++i];
+        } else if (arg.rfind("--game=", 0) == 0) {
+            explicit_game_input = arg.substr(7);
+        } else if (arg == "--prepare") {
+            prepare_mode = true;
         } else if (arg == "--check-loader") {
             check_loader = true;
             headless = false;
@@ -179,7 +193,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (!check_loader && !headless) {
+    if (!check_loader && !headless && !prepare_mode) {
         gpu_mode = true;
     }
     if (headless && max_frames == 0) {
@@ -188,23 +202,99 @@ int main(int argc, char** argv) {
     gpu_opts.max_frames = max_frames_set ? max_frames : 0ULL;
 
     const std::filesystem::path project_root = wakfu::resolve_project_root();
-    const std::filesystem::path game_dir = wakfu::resolve_game_data_dir(project_root);
+    std::filesystem::path game_dir = wakfu::resolve_game_data_dir(project_root);
     if (!explicit_shader_cache) {
         gpu_opts.shader_cache_path = wakfu::resolve_shader_cache_path(project_root);
     }
 
+    if (prepare_mode) {
+        SetConsoleOutputCP(CP_UTF8);
+        const auto res = wakfu::prepare_game_from_input(
+            explicit_game_input,
+            game_dir,
+            [](float p, const std::string& msg) {
+                std::fprintf(stdout, "progress %.2f %s\n", std::clamp(p, 0.0f, 1.0f), msg.c_str());
+                std::fflush(stdout);
+            });
+        if (res.ok && res.already_built) {
+            std::fprintf(stdout, "progress 1 Already built\n");
+            std::fflush(stdout);
+            return 0;
+        }
+        if (res.ok) {
+            std::fprintf(stdout, "progress 1 Ready\n");
+            std::fflush(stdout);
+            return 0;
+        }
+        if (res.wrong_input) {
+            std::string single_line = res.message;
+            for (char& ch : single_line) {
+                if (ch == '\r' || ch == '\n') ch = ' ';
+            }
+            std::fprintf(stdout, "wrong-input game %s\n", single_line.c_str());
+            std::fflush(stdout);
+            return 1;
+        }
+        std::fprintf(stderr, "%s\n", res.message.c_str());
+        std::fflush(stderr);
+        return 1;
+    }
+
     const bool interactive_gpu =
         gpu_mode && !headless && !check_loader && gpu_opts.capture_path.empty() && !max_frames_set;
+    const char* rl_env = std::getenv("RECOMPLAUNCHER");
+    const bool under_recomplauncher = (rl_env != nullptr && rl_env[0] != '\0');
+    const bool file_logging_active = interactive_gpu || !wakfu::resolve_data_dir().empty();
+    if (file_logging_active) {
+        wakfu::log::set_log_file(wakfu::resolve_logs_dir(project_root) / "wakfu_recomp.log");
+    }
 
     if (!explicit_pe && !explicit_xex) {
-        std::string prep_err;
-        if (!wakfu::prepare_game_data_directory(game_dir, &prep_err)) {
-            wakfu::log::error("%s", prep_err.c_str());
-            if (interactive_gpu && !cli_hide_window) {
-                MessageBoxA(nullptr, prep_err.c_str(), "Islands of Wakfu - File di gioco mancanti",
-                            MB_ICONERROR | MB_OK);
+        std::error_code ec;
+        if (!explicit_game_input.empty()) {
+            const bool input_is_dir = std::filesystem::is_directory(explicit_game_input, ec);
+            if (input_is_dir &&
+                std::filesystem::is_regular_file(explicit_game_input / "default.pe", ec) &&
+                std::filesystem::is_directory(explicit_game_input / "Media", ec)) {
+                game_dir = explicit_game_input;
+            } else if (input_is_dir &&
+                       wakfu::resolve_data_dir().empty() &&
+                       std::filesystem::is_regular_file(explicit_game_input / "default.xex", ec) &&
+                       std::filesystem::is_directory(explicit_game_input / "Media", ec)) {
+                game_dir = explicit_game_input;
+                std::string prep_err;
+                if (!wakfu::prepare_game_data_directory(game_dir, &prep_err)) {
+                    wakfu::log::error("%s", prep_err.c_str());
+                    if (interactive_gpu && !cli_hide_window && !under_recomplauncher) {
+                        MessageBoxA(nullptr, prep_err.c_str(), "Islands of Wakfu - File di gioco mancanti",
+                                    MB_ICONERROR | MB_OK);
+                    }
+                    wakfu::log::close_log_file();
+                    return 3;
+                }
+            } else {
+                const auto prep = wakfu::prepare_game_from_input(explicit_game_input, game_dir);
+                if (!prep.ok) {
+                    wakfu::log::error("%s", prep.message.c_str());
+                    if (interactive_gpu && !cli_hide_window && !under_recomplauncher) {
+                        MessageBoxA(nullptr, prep.message.c_str(), "Islands of Wakfu - File di gioco non validi",
+                                    MB_ICONERROR | MB_OK);
+                    }
+                    wakfu::log::close_log_file();
+                    return 3;
+                }
             }
-            return 1;
+        } else {
+            std::string prep_err;
+            if (!wakfu::prepare_game_data_directory(game_dir, &prep_err)) {
+                wakfu::log::error("%s", prep_err.c_str());
+                if (interactive_gpu && !cli_hide_window && !under_recomplauncher) {
+                    MessageBoxA(nullptr, prep_err.c_str(), "Islands of Wakfu - File di gioco mancanti",
+                                MB_ICONERROR | MB_OK);
+                }
+                wakfu::log::close_log_file();
+                return 3;
+            }
         }
         pe_path = game_dir / "default.pe";
         xex_path = game_dir / "default.xex";
@@ -222,6 +312,7 @@ int main(int argc, char** argv) {
             if (has_explicit_config) {
                 wakfu::log::error("Failed to load config file '%s': %s",
                                   resolved_cfg.string().c_str(), cfg_err.c_str());
+                wakfu::log::close_log_file();
                 return 2;
             }
             wakfu::log::warn("Config file '%s' invalid (%s); falling back to defaults",
@@ -254,6 +345,16 @@ int main(int argc, char** argv) {
                          cfg.mute_in_background ? 1 : 0,
                          cfg.skip_intro_logos ? 1 : 0);
     }
+
+    if (const char* rl_mode = std::getenv("RECOMPLAUNCHER_MODE")) {
+        if (std::strcmp(rl_mode, "bigpicture") == 0 &&
+            gpu_opts.display_mode == wakfu::WindowDisplayMode::Windowed) {
+            gpu_opts.display_mode = wakfu::WindowDisplayMode::Borderless;
+        }
+    }
+
+    const std::filesystem::path runtime_game_dir =
+        (!explicit_pe && !explicit_xex) ? game_dir : std::filesystem::path{};
 
     gpu_opts.hide_window = cli_hide_window;
     gpu_opts.vk_validation = cli_vk_validation;
@@ -311,14 +412,16 @@ int main(int argc, char** argv) {
 
     if (check_loader) {
         wakfu::log::info("Loader & Recomp dispatch check OK (Milestone 2).");
+        wakfu::log::close_log_file();
         return 0;
     }
 
     if (headless) {
         wakfu::log::stub_tracker().reset();
         wakfu::Runtime runtime;
-        if (!runtime.initialize(memory, module_info, fn_table)) {
+        if (!runtime.initialize(memory, module_info, fn_table, runtime_game_dir)) {
             wakfu::log::error("Failed to initialize runtime subsystems");
+            wakfu::log::close_log_file();
             return 1;
         }
         runtime.register_all_hooks();
@@ -331,17 +434,20 @@ int main(int argc, char** argv) {
         if (!ok) {
             wakfu::log::error("Headless boot failed to reach target frames (%llu).",
                               static_cast<unsigned long long>(max_frames));
+            wakfu::log::close_log_file();
             return 1;
         }
         wakfu::log::info("Headless CPU boot OK (exit_code=%u).", exit_code);
+        wakfu::log::close_log_file();
         return 0;
     }
 
     if (gpu_mode) {
         wakfu::log::stub_tracker().reset();
         wakfu::Runtime runtime;
-        if (!runtime.initialize(memory, module_info, fn_table)) {
+        if (!runtime.initialize(memory, module_info, fn_table, runtime_game_dir)) {
             wakfu::log::error("Failed to initialize runtime subsystems");
+            wakfu::log::close_log_file();
             return 1;
         }
         runtime.register_all_hooks();
@@ -353,11 +459,14 @@ int main(int argc, char** argv) {
 
         if (!ok) {
             wakfu::log::error("GPU run failed (exit_code=%u).", exit_code);
-            return 1;
+            wakfu::log::close_log_file();
+            return interactive_gpu ? 4 : 1;
         }
         wakfu::log::info("GPU Vulkan render run OK (exit_code=%u).", exit_code);
+        wakfu::log::close_log_file();
         return 0;
     }
 
+    wakfu::log::close_log_file();
     return 0;
 }

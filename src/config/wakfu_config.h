@@ -72,6 +72,10 @@ bool save_config_file(const std::filesystem::path& path,
                       const WakfuConfig& cfg,
                       std::string* out_error = nullptr);
 
+// Opt-in data root override (--data / RECOMPLAUNCHER_DATA). Empty disables override.
+void set_data_dir_override(const std::filesystem::path& dir);
+std::filesystem::path resolve_data_dir();
+
 // Resolves project root containing extracted/, game/, runtime/, or CMakeLists.txt.
 std::filesystem::path resolve_project_root();
 std::filesystem::path resolve_default_config_path();
@@ -79,5 +83,6 @@ std::filesystem::path resolve_saves_dir();
 std::filesystem::path resolve_game_data_dir(const std::filesystem::path& root);
 std::filesystem::path resolve_shader_cache_path(const std::filesystem::path& root);
 std::filesystem::path resolve_userdata_dir(const std::filesystem::path& root);
+std::filesystem::path resolve_logs_dir(const std::filesystem::path& root);
 
 }  // namespace wakfu

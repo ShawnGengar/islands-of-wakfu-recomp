@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <sstream>
 #include <windows.h>
 
@@ -430,6 +431,9 @@ private:
     size_t pos_ = 0;
 };
 
+std::mutex g_data_dir_mutex;
+std::filesystem::path g_data_dir_override;
+
 std::filesystem::path executable_dir() {
     wchar_t buf[MAX_PATH]{};
     const DWORD len = GetModuleFileNameW(nullptr, buf, MAX_PATH);
@@ -620,15 +624,47 @@ std::filesystem::path resolve_project_root() {
     return cwd.empty() ? exe_dir : cwd;
 }
 
+void set_data_dir_override(const std::filesystem::path& dir) {
+    std::lock_guard<std::mutex> lock(g_data_dir_mutex);
+    g_data_dir_override = dir;
+}
+
+std::filesystem::path resolve_data_dir() {
+    {
+        std::lock_guard<std::mutex> lock(g_data_dir_mutex);
+        if (!g_data_dir_override.empty()) {
+            return g_data_dir_override;
+        }
+    }
+    if (const wchar_t* env_val = _wgetenv(L"RECOMPLAUNCHER_DATA")) {
+        if (env_val[0] != L'\0') {
+            return std::filesystem::path(env_val);
+        }
+    }
+    return {};
+}
+
 std::filesystem::path resolve_default_config_path() {
+    const auto data_dir = resolve_data_dir();
+    if (!data_dir.empty()) {
+        return data_dir / "wakfu_config.json";
+    }
     return resolve_project_root() / "wakfu_config.json";
 }
 
 std::filesystem::path resolve_saves_dir() {
+    const auto data_dir = resolve_data_dir();
+    if (!data_dir.empty()) {
+        return data_dir / "saves";
+    }
     return resolve_project_root() / "saves";
 }
 
 std::filesystem::path resolve_game_data_dir(const std::filesystem::path& root) {
+    const auto data_dir = resolve_data_dir();
+    if (!data_dir.empty()) {
+        return data_dir / "game";
+    }
     std::error_code ec;
     const std::filesystem::path extracted_dir = root / "extracted";
     if (std::filesystem::is_regular_file(extracted_dir / "default.pe", ec) ||
@@ -663,11 +699,23 @@ std::filesystem::path resolve_shader_cache_path(const std::filesystem::path& roo
 }
 
 std::filesystem::path resolve_userdata_dir(const std::filesystem::path& root) {
+    const auto data_dir = resolve_data_dir();
+    if (!data_dir.empty()) {
+        return data_dir / "userdata";
+    }
     std::error_code ec;
     if (std::filesystem::is_directory(root / "build", ec)) {
         return root / "build" / "userdata";
     }
     return root / "userdata";
+}
+
+std::filesystem::path resolve_logs_dir(const std::filesystem::path& root) {
+    const auto data_dir = resolve_data_dir();
+    if (!data_dir.empty()) {
+        return data_dir / "logs";
+    }
+    return root / "logs";
 }
 
 }  // namespace wakfu

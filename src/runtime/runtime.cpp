@@ -93,7 +93,8 @@ Runtime::~Runtime() {
 
 bool Runtime::initialize(GuestMemory& memory,
                          const LoadedModuleInfo& module_info,
-                         FunctionTable& function_table) {
+                         FunctionTable& function_table,
+                         const std::filesystem::path& game_dir_override) {
     if (initialized_) {
         return true;
     }
@@ -117,7 +118,9 @@ bool Runtime::initialize(GuestMemory& memory,
 
     vfs_ = std::make_unique<Vfs>(memory, *thread_manager_);
     const std::filesystem::path root_dir = resolve_project_root();
-    if (!vfs_->initialize(resolve_game_data_dir(root_dir),
+    const std::filesystem::path resolved_game_dir =
+        game_dir_override.empty() ? resolve_game_data_dir(root_dir) : game_dir_override;
+    if (!vfs_->initialize(resolved_game_dir,
                           resolve_userdata_dir(root_dir),
                           resolve_saves_dir())) {
         return false;

@@ -1825,9 +1825,9 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
         app.hinst = hinstance;
         app.exe_dir = current_exe_dir();
         app.project_root = wakfu::resolve_project_root();
-        app.config_path = app.project_root / "wakfu_config.json";
+        app.config_path = wakfu::resolve_default_config_path();
         app.game_dir = wakfu::resolve_game_data_dir(app.project_root);
-        app.saves_dir = app.project_root / "saves";
+        app.saves_dir = wakfu::resolve_saves_dir();
 
         int argc = 0;
         LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);

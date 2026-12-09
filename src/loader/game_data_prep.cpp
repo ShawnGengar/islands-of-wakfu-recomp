@@ -10,10 +10,14 @@
 #include <bcrypt.h>
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -288,6 +292,194 @@ bool is_safe_entry_name(const std::string& name) noexcept {
     return true;
 }
 
+std::string path_to_utf8(const std::filesystem::path& p) {
+    const std::wstring& w = p.native();
+    if (w.empty()) {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                                           nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) {
+        return p.string();
+    }
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                        out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+std::string format_title_id_hex(uint32_t tid) {
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "%08X", tid);
+    return std::string(buf);
+}
+
+bool ascii_iequals(const std::string& a, const char* b) noexcept {
+    if (!b) return false;
+    const size_t n = std::strlen(b);
+    if (a.size() != n) return false;
+    for (size_t i = 0; i < n; ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::filesystem::path find_child_ci(const std::filesystem::path& dir,
+                                    const char* target_name,
+                                    bool want_dir) {
+    std::error_code ec;
+    for (const auto& ent : std::filesystem::directory_iterator(
+             dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
+        if (want_dir ? !ent.is_directory(ec) : !ent.is_regular_file(ec)) {
+            continue;
+        }
+        if (ascii_iequals(path_to_utf8(ent.path().filename()), target_name)) {
+            return ent.path();
+        }
+    }
+    return {};
+}
+
+void cleanup_stale_tmp_files(const std::filesystem::path& dir) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir, ec)) {
+        return;
+    }
+    for (auto it = std::filesystem::recursive_directory_iterator(
+             dir, std::filesystem::directory_options::skip_permission_denied, ec);
+         it != std::filesystem::recursive_directory_iterator() && !ec;
+         it.increment(ec)) {
+        if (it.depth() > 6) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (it->is_regular_file(ec) && it->path().extension() == L".tmp") {
+            std::filesystem::remove(it->path(), ec);
+            ec.clear();
+        }
+    }
+}
+
+std::string file_stat_token(const std::filesystem::path& p) {
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(p, ec);
+    const auto mtime = std::filesystem::last_write_time(p, ec);
+    if (ec) {
+        return "0|0";
+    }
+    return std::to_string(static_cast<unsigned long long>(sz)) + "|" +
+           std::to_string(static_cast<long long>(mtime.time_since_epoch().count()));
+}
+
+std::string compute_input_fingerprint(const std::filesystem::path& input_path) {
+    std::error_code ec;
+    std::filesystem::path canon = std::filesystem::weakly_canonical(input_path, ec);
+    if (ec || canon.empty()) {
+        canon = input_path.lexically_normal();
+    }
+    if (std::filesystem::is_regular_file(input_path, ec)) {
+        return path_to_utf8(canon) + "|file|" + file_stat_token(input_path);
+    }
+    if (std::filesystem::is_directory(input_path, ec)) {
+        const auto xex = find_child_ci(input_path, "default.xex", false);
+        if (!xex.empty()) {
+            return path_to_utf8(canon) + "|dir|xex|" + file_stat_token(xex);
+        }
+        const auto stfs = find_stfs_container(input_path);
+        if (!stfs.empty()) {
+            return path_to_utf8(canon) + "|dir|stfs|" + path_to_utf8(stfs) + "|" + file_stat_token(stfs);
+        }
+        return path_to_utf8(canon) + "|dir|empty";
+    }
+    return path_to_utf8(canon) + "|missing";
+}
+
+bool read_prep_marker(const std::filesystem::path& marker_path,
+                      std::string& out_version,
+                      std::string& out_source) {
+    out_version.clear();
+    out_source.clear();
+    std::ifstream ifs(marker_path, std::ios::binary);
+    if (!ifs.is_open()) {
+        return false;
+    }
+    std::string line;
+    while (std::getline(ifs, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
+            line.pop_back();
+        }
+        if (line.rfind("version=", 0) == 0) {
+            out_version = line.substr(8);
+        } else if (line.rfind("source=", 0) == 0) {
+            out_source = line.substr(7);
+        }
+    }
+    return !out_version.empty();
+}
+
+bool write_prep_marker(const std::filesystem::path& marker_path,
+                       const std::string& source_fingerprint,
+                       std::string* out_error) {
+    const std::string content = "version=1\nsource=" + source_fingerprint + "\n";
+    const std::vector<uint8_t> bytes(content.begin(), content.end());
+    return write_all_bytes_atomic(marker_path, bytes, out_error);
+}
+
+bool copy_directory_contents(const std::filesystem::path& src_dir,
+                             const std::filesystem::path& dst_dir,
+                             const PrepProgressCallback& progress,
+                             float p_start,
+                             float p_end,
+                             std::string* out_error) {
+    std::error_code ec;
+    std::vector<std::filesystem::path> files;
+    for (auto it = std::filesystem::recursive_directory_iterator(
+             src_dir, std::filesystem::directory_options::skip_permission_denied, ec);
+         it != std::filesystem::recursive_directory_iterator() && !ec;
+         it.increment(ec)) {
+        if (it->is_regular_file(ec)) {
+            files.push_back(it->path());
+        }
+    }
+    if (ec) {
+        return set_err(out_error, "Failed scanning source directory: " + path_to_utf8(src_dir));
+    }
+
+    std::filesystem::create_directories(dst_dir, ec);
+    if (ec) {
+        return set_err(out_error, "Failed creating destination folder: " + path_to_utf8(dst_dir));
+    }
+
+    const size_t total = std::max<size_t>(files.size(), 1U);
+    auto last_report = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    for (size_t i = 0; i < files.size(); ++i) {
+        const auto rel = std::filesystem::relative(files[i], src_dir, ec);
+        if (ec || rel.empty()) {
+            return set_err(out_error, "Failed resolving relative path for: " + path_to_utf8(files[i]));
+        }
+        const auto target = dst_dir / rel;
+        if (target.has_parent_path()) {
+            std::filesystem::create_directories(target.parent_path(), ec);
+        }
+        std::filesystem::copy_file(files[i], target, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            return set_err(out_error, "Failed copying game asset: " + path_to_utf8(rel));
+        }
+        if (progress) {
+            const auto now = std::chrono::steady_clock::now();
+            if (i + 1U == files.size() || now - last_report >= std::chrono::milliseconds(150)) {
+                last_report = now;
+                const float frac = static_cast<float>(i + 1U) / static_cast<float>(total);
+                progress(p_start + (p_end - p_start) * frac, "Copying game assets");
+            }
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 bool has_usable_game_input(const std::filesystem::path& game_dir) {
@@ -304,6 +496,66 @@ bool has_usable_game_input(const std::filesystem::path& game_dir) {
         return true;
     }
     return !find_stfs_container(game_dir).empty();
+}
+
+bool read_stfs_title_id(const std::filesystem::path& stfs_path,
+                        uint32_t& out_title_id,
+                        std::string* out_error) {
+    out_title_id = 0U;
+    std::ifstream ifs(stfs_path, std::ios::binary);
+    if (!ifs.is_open()) {
+        return set_err(out_error, "Could not open package file: " + path_to_utf8(stfs_path));
+    }
+    std::vector<uint8_t> hdr(0x400U, 0);
+    if (!ifs.read(reinterpret_cast<char*>(hdr.data()), static_cast<std::streamsize>(hdr.size()))) {
+        return set_err(out_error, "File is too small to be an Xbox 360 STFS package.");
+    }
+    if (!is_stfs_magic(hdr.data())) {
+        return set_err(out_error, "Unsupported file format (expected an Xbox 360 LIVE, PIRS, or CON package).");
+    }
+    out_title_id = rd_be32(hdr.data() + 0x360U);
+    if (out_error) out_error->clear();
+    return true;
+}
+
+bool read_xex2_title_id(const std::filesystem::path& xex_path,
+                        uint32_t& out_title_id,
+                        std::string* out_error) {
+    out_title_id = 0U;
+    std::ifstream ifs(xex_path, std::ios::binary | std::ios::ate);
+    if (!ifs.is_open()) {
+        return set_err(out_error, "Could not open default.xex: " + path_to_utf8(xex_path));
+    }
+    const std::streamoff total_sz = ifs.tellg();
+    if (total_sz < 24) {
+        return set_err(out_error, "default.xex is too small or corrupted.");
+    }
+    const size_t read_sz = static_cast<size_t>(std::min<std::streamoff>(total_sz, 0x100000LL));
+    std::vector<uint8_t> hdr(read_sz);
+    ifs.seekg(0, std::ios::beg);
+    if (!ifs.read(reinterpret_cast<char*>(hdr.data()), static_cast<std::streamsize>(read_sz))) {
+        return set_err(out_error, "Failed reading default.xex header.");
+    }
+    if (std::memcmp(hdr.data(), "XEX2", 4) != 0) {
+        return set_err(out_error, "default.xex does not have a valid XEX2 header.");
+    }
+    const uint32_t opt_cnt = rd_be32(hdr.data() + 20U);
+    if (24ULL + static_cast<uint64_t>(opt_cnt) * 8ULL > hdr.size()) {
+        return set_err(out_error, "Truncated XEX2 optional headers in default.xex.");
+    }
+    for (uint32_t i = 0; i < opt_cnt; ++i) {
+        const uint32_t oid = rd_be32(hdr.data() + 24U + i * 8U);
+        const uint32_t oval = rd_be32(hdr.data() + 28U + i * 8U);
+        if (oid == 0x00040006U) {  // ExecutionInfo
+            if (static_cast<uint64_t>(oval) + 24ULL > hdr.size()) {
+                return set_err(out_error, "Truncated ExecutionInfo header in default.xex.");
+            }
+            out_title_id = rd_be32(hdr.data() + oval + 12U);
+            if (out_error) out_error->clear();
+            return true;
+        }
+    }
+    return set_err(out_error, "ExecutionInfo (Title ID) missing in default.xex.");
 }
 
 bool decrypt_xex2_to_pe_bytes(const std::vector<uint8_t>& xex,
@@ -411,7 +663,8 @@ bool decrypt_xex2_to_pe_bytes(const std::vector<uint8_t>& xex,
 
 bool extract_stfs_container(const std::filesystem::path& container_path,
                             const std::filesystem::path& output_dir,
-                            std::string* out_error) {
+                            std::string* out_error,
+                            const PrepProgressCallback& progress) {
     std::ifstream ifs(container_path, std::ios::binary);
     if (!ifs.is_open()) {
         return set_err(out_error, "Contenitore STFS non trovato: " + container_path.string());
@@ -546,7 +799,10 @@ bool extract_stfs_container(const std::filesystem::path& container_path,
     }
 
     std::vector<uint8_t> buf(64U * kStfsBlockSize);
-    for (const auto& ent : entries) {
+    const size_t total_entries = std::max<size_t>(entries.size(), 1U);
+    auto last_progress_tick = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    for (size_t ent_i = 0; ent_i < entries.size(); ++ent_i) {
+        const auto& ent = entries[ent_i];
         std::filesystem::path rel;
         if (!build_rel_path(ent, rel)) {
             return set_err(out_error, "Gerarchia directory STFS corrotta");
@@ -619,6 +875,14 @@ bool extract_stfs_container(const std::filesystem::path& container_path,
         if (remaining != 0ULL) {
             return set_err(out_error, "Estrazione incompleta per: " + rel.string());
         }
+        if (progress) {
+            const auto now = std::chrono::steady_clock::now();
+            if (ent_i + 1U == entries.size() || now - last_progress_tick >= std::chrono::milliseconds(150)) {
+                last_progress_tick = now;
+                const float frac = static_cast<float>(ent_i + 1U) / static_cast<float>(total_entries);
+                progress(0.15f + 0.70f * frac, "Extracting Xbox 360 package");
+            }
+        }
     }
 
     if (out_error) out_error->clear();
@@ -674,6 +938,236 @@ bool prepare_game_data_directory(const std::filesystem::path& game_dir,
 
     if (out_error) out_error->clear();
     return true;
+}
+
+PrepareResult prepare_game_from_input(const std::filesystem::path& input_path,
+                                      const std::filesystem::path& out_game_dir,
+                                      const PrepProgressCallback& progress) {
+    PrepareResult res{};
+    if (out_game_dir.empty()) {
+        res.message = "Destination game directory is empty.";
+        return res;
+    }
+
+    std::error_code ec;
+    cleanup_stale_tmp_files(out_game_dir);
+
+    const std::filesystem::path out_pe = out_game_dir / "default.pe";
+    const std::filesystem::path out_xex = out_game_dir / "default.xex";
+    const std::filesystem::path out_media = out_game_dir / "Media";
+    const std::filesystem::path marker_path = out_game_dir / ".wakfu_prepared_v1";
+
+    const bool has_ready =
+        std::filesystem::is_regular_file(out_pe, ec) &&
+        std::filesystem::is_regular_file(out_xex, ec) &&
+        std::filesystem::is_directory(out_media, ec);
+
+    std::string marker_ver;
+    std::string marker_src;
+    const bool has_marker = read_prep_marker(marker_path, marker_ver, marker_src);
+
+    if (input_path.empty()) {
+        if (has_ready && has_marker && marker_ver == "1") {
+            res.ok = true;
+            res.already_built = true;
+            res.message = "Already built";
+            return res;
+        }
+        if (std::filesystem::is_regular_file(out_xex, ec) &&
+            std::filesystem::is_directory(out_media, ec)) {
+            uint32_t tid = 0U;
+            std::string err;
+            if (!read_xex2_title_id(out_xex, tid, &err)) {
+                res.message = err;
+                return res;
+            }
+            if (tid != kWakfuTitleId) {
+                res.message = "Found Xbox 360 Title ID " + format_title_id_hex(tid) +
+                              ", expected 584109AA (Islands of Wakfu).";
+                return res;
+            }
+            if (!std::filesystem::is_regular_file(out_pe, ec)) {
+                if (progress) progress(0.50f, "Decrypting default.xex");
+                std::vector<uint8_t> xex_bytes;
+                std::vector<uint8_t> pe_bytes;
+                if (!read_all_bytes(out_xex, xex_bytes, &err) ||
+                    !decrypt_xex2_to_pe_bytes(xex_bytes, pe_bytes, &err) ||
+                    !write_all_bytes_atomic(out_pe, pe_bytes, &err)) {
+                    res.message = err;
+                    return res;
+                }
+            }
+            if (!write_prep_marker(marker_path, "kept", &err)) {
+                res.message = err;
+                return res;
+            }
+            res.ok = true;
+            res.already_built = false;
+            res.message = "Ready";
+            return res;
+        }
+        res.message = "Prepared game data is missing and no source copy was provided.";
+        return res;
+    }
+
+    const std::string fingerprint = compute_input_fingerprint(input_path);
+    if (has_ready && has_marker && marker_ver == "1" && marker_src == fingerprint) {
+        res.ok = true;
+        res.already_built = true;
+        res.message = "Already built";
+        return res;
+    }
+
+    // Remove previous completion marker so a cancelled run is never treated as ready.
+    std::filesystem::remove(marker_path, ec);
+    ec.clear();
+
+    if (!std::filesystem::exists(input_path, ec)) {
+        res.wrong_input = true;
+        res.message = "The selected game file or folder does not exist.";
+        return res;
+    }
+
+    if (progress) {
+        progress(0.05f, "Checking Islands of Wakfu game files");
+    }
+
+    std::string err;
+    if (std::filesystem::is_regular_file(input_path, ec)) {
+        uint32_t tid = 0U;
+        if (!read_stfs_title_id(input_path, tid, &err)) {
+            res.wrong_input = true;
+            res.message = err;
+            return res;
+        }
+        if (tid != kWakfuTitleId) {
+            res.wrong_input = true;
+            res.message = "That Xbox 360 package is Title ID " + format_title_id_hex(tid) +
+                          ", not Islands of Wakfu (584109AA).";
+            return res;
+        }
+        if (!extract_stfs_container(input_path, out_game_dir, &err, progress)) {
+            res.message = err;
+            return res;
+        }
+    } else if (std::filesystem::is_directory(input_path, ec)) {
+        const auto src_xex = find_child_ci(input_path, "default.xex", false);
+        const auto src_media = find_child_ci(input_path, "Media", true);
+        if (!src_xex.empty() && !src_media.empty()) {
+            uint32_t tid = 0U;
+            if (!read_xex2_title_id(src_xex, tid, &err)) {
+                res.wrong_input = true;
+                res.message = err;
+                return res;
+            }
+            if (tid != kWakfuTitleId) {
+                res.wrong_input = true;
+                res.message = "That extracted folder is Title ID " + format_title_id_hex(tid) +
+                              ", not Islands of Wakfu (584109AA).";
+                return res;
+            }
+
+            std::filesystem::create_directories(out_game_dir, ec);
+            std::filesystem::path src_canon = std::filesystem::weakly_canonical(input_path, ec);
+            std::filesystem::path dst_canon = std::filesystem::weakly_canonical(out_game_dir, ec);
+            if (src_canon.empty() || dst_canon.empty() || src_canon != dst_canon) {
+                if (progress) progress(0.10f, "Copying default.xex");
+                std::filesystem::copy_file(
+                    src_xex, out_xex, std::filesystem::copy_options::overwrite_existing, ec);
+                if (ec) {
+                    res.message = "Failed copying default.xex to " + path_to_utf8(out_xex);
+                    return res;
+                }
+                if (!copy_directory_contents(src_media, out_media, progress, 0.15f, 0.85f, &err)) {
+                    res.message = err;
+                    return res;
+                }
+            }
+        } else {
+            const auto stfs_path = find_stfs_container(input_path);
+            if (stfs_path.empty()) {
+                res.wrong_input = true;
+                res.message = "Folder does not contain default.xex and Media, or an Islands of Wakfu Xbox 360 package (LIVE/PIRS/CON).";
+                return res;
+            }
+            uint32_t tid = 0U;
+            if (!read_stfs_title_id(stfs_path, tid, &err)) {
+                res.wrong_input = true;
+                res.message = err;
+                return res;
+            }
+            if (tid != kWakfuTitleId) {
+                res.wrong_input = true;
+                res.message = "That Xbox 360 package is Title ID " + format_title_id_hex(tid) +
+                              ", not Islands of Wakfu (584109AA).";
+                return res;
+            }
+            if (!extract_stfs_container(stfs_path, out_game_dir, &err, progress)) {
+                res.message = err;
+                return res;
+            }
+        }
+    } else {
+        res.wrong_input = true;
+        res.message = "Unsupported input path type. Choose the XBLA package file or extracted folder.";
+        return res;
+    }
+
+    if (!std::filesystem::is_regular_file(out_xex, ec) ||
+        !std::filesystem::is_directory(out_media, ec)) {
+        res.wrong_input = true;
+        res.message = "Extracted files are incomplete: default.xex or Media folder is missing.";
+        return res;
+    }
+
+    {
+        uint32_t tid = 0U;
+        if (!read_xex2_title_id(out_xex, tid, &err)) {
+            res.wrong_input = true;
+            res.message = err;
+            return res;
+        }
+        if (tid != kWakfuTitleId) {
+            res.wrong_input = true;
+            res.message = "default.xex is Title ID " + format_title_id_hex(tid) +
+                          ", not Islands of Wakfu (584109AA).";
+            return res;
+        }
+    }
+
+    if (progress) {
+        progress(0.90f, "Decrypting default.xex");
+    }
+    {
+        std::vector<uint8_t> xex_bytes;
+        std::vector<uint8_t> pe_bytes;
+        if (!read_all_bytes(out_xex, xex_bytes, &err) ||
+            !decrypt_xex2_to_pe_bytes(xex_bytes, pe_bytes, &err) ||
+            !write_all_bytes_atomic(out_pe, pe_bytes, &err)) {
+            res.message = err;
+            return res;
+        }
+    }
+
+    if (progress) {
+        progress(0.98f, "Verifying prepared game files");
+    }
+    if (!std::filesystem::is_regular_file(out_pe, ec) ||
+        !std::filesystem::is_regular_file(out_xex, ec) ||
+        !std::filesystem::is_directory(out_media, ec)) {
+        res.message = "Verification failed: prepared game files are incomplete.";
+        return res;
+    }
+
+    if (!write_prep_marker(marker_path, fingerprint, &err)) {
+        res.message = err;
+        return res;
+    }
+
+    res.ok = true;
+    res.already_built = false;
+    res.message = "Ready";
+    return res;
 }
 
 }  // namespace wakfu

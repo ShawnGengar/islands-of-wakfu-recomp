@@ -6,6 +6,7 @@
 #include "input/input_manager.h"
 #include "loader/game_data_prep.h"
 #include "memory/guest_memory.h"
+#include "runtime/log.h"
 
 #include <algorithm>
 #include <array>
@@ -444,6 +445,103 @@ int test_game_data_prep() {
     return 0;
 }
 
+int test_recomp_launcher_support() {
+    const auto tag = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / ("wakfu_rl_test_" + tag);
+    const std::filesystem::path data_dir = tmp_dir / "data";
+    const std::filesystem::path src_dir = tmp_dir / "src_game";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(src_dir / "Media", ec);
+
+    // 1. Opt-in data dir override redirects config, saves, game, userdata, logs, and restores cleanly.
+    const auto default_root = wakfu::resolve_project_root();
+    wakfu::set_data_dir_override(data_dir);
+    ASSERT_TRUE(wakfu::resolve_data_dir() == data_dir);
+    ASSERT_TRUE(wakfu::resolve_default_config_path() == (data_dir / "wakfu_config.json"));
+    ASSERT_TRUE(wakfu::resolve_saves_dir() == (data_dir / "saves"));
+    ASSERT_TRUE(wakfu::resolve_game_data_dir(default_root) == (data_dir / "game"));
+    ASSERT_TRUE(wakfu::resolve_userdata_dir(default_root) == (data_dir / "userdata"));
+    ASSERT_TRUE(wakfu::resolve_logs_dir(default_root) == (data_dir / "logs"));
+    wakfu::set_data_dir_override({});
+    ASSERT_TRUE(wakfu::resolve_data_dir().empty());
+    ASSERT_TRUE(wakfu::resolve_default_config_path() == (default_root / "wakfu_config.json"));
+    ASSERT_TRUE(wakfu::resolve_saves_dir() == (default_root / "saves"));
+
+    // 2. Opt-in log file creation and rotation.
+    const std::filesystem::path log_path = data_dir / "logs" / "wakfu_recomp.log";
+    ASSERT_TRUE(wakfu::log::set_log_file(log_path));
+    wakfu::log::info("RecompLauncher unit test log entry");
+    wakfu::log::close_log_file();
+    ASSERT_TRUE(std::filesystem::is_regular_file(log_path, ec));
+    {
+        std::ifstream lfs(log_path, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(lfs)), std::istreambuf_iterator<char>());
+        ASSERT_TRUE(content.find("RecompLauncher unit test log entry") != std::string::npos);
+    }
+
+    // 3. Invalid inputs must return wrong_input = true.
+    {
+        const std::filesystem::path bad_file = tmp_dir / "not_stfs.iso";
+        std::ofstream ofs(bad_file, std::ios::binary);
+        ofs << "NOT_AN_STFS_PACKAGE";
+        ofs.close();
+        const auto res = wakfu::prepare_game_from_input(bad_file, data_dir / "game");
+        ASSERT_TRUE(!res.ok);
+        ASSERT_TRUE(res.wrong_input);
+    }
+    {
+        const std::filesystem::path empty_dir = tmp_dir / "empty_folder";
+        std::filesystem::create_directories(empty_dir, ec);
+        const auto res = wakfu::prepare_game_from_input(empty_dir, data_dir / "game");
+        ASSERT_TRUE(!res.ok);
+        ASSERT_TRUE(res.wrong_input);
+    }
+
+    // 4. Valid extracted input prepares cleanly, verifies Title ID 584109AA, cleans stale .tmp,
+    //    reports already_built on re-run and keeps_copy empty-input re-run.
+    const std::filesystem::path real_xex = "extracted/default.xex";
+    if (std::filesystem::is_regular_file(real_xex, ec)) {
+        uint32_t tid = 0U;
+        std::string err;
+        ASSERT_TRUE(wakfu::read_xex2_title_id(real_xex, tid, &err));
+        ASSERT_EQ(tid, wakfu::kWakfuTitleId);
+
+        std::filesystem::copy_file(real_xex, src_dir / "default.xex",
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        {
+            std::ofstream mfs(src_dir / "Media" / "marker.txt", std::ios::binary);
+            mfs << "ok";
+        }
+        const std::filesystem::path out_game = data_dir / "game";
+        std::filesystem::create_directories(out_game, ec);
+        {
+            std::ofstream stale_tmp(out_game / "stale_leftover.tmp", std::ios::binary);
+            stale_tmp << "partial";
+        }
+
+        const auto res1 = wakfu::prepare_game_from_input(src_dir, out_game);
+        ASSERT_TRUE(res1.ok);
+        ASSERT_TRUE(!res1.already_built);
+        ASSERT_TRUE(std::filesystem::is_regular_file(out_game / "default.pe", ec));
+        ASSERT_TRUE(std::filesystem::is_regular_file(out_game / "default.xex", ec));
+        ASSERT_TRUE(std::filesystem::is_regular_file(out_game / ".wakfu_prepared_v1", ec));
+        ASSERT_TRUE(!std::filesystem::exists(out_game / "stale_leftover.tmp", ec));
+
+        const auto res2 = wakfu::prepare_game_from_input(src_dir, out_game);
+        ASSERT_TRUE(res2.ok);
+        ASSERT_TRUE(res2.already_built);
+
+        const auto res_kept = wakfu::prepare_game_from_input({}, out_game);
+        ASSERT_TRUE(res_kept.ok);
+        ASSERT_TRUE(res_kept.already_built);
+    }
+
+    std::filesystem::remove_all(tmp_dir, ec);
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -451,6 +549,7 @@ int main() {
     if (test_controls_and_audio_qol() != 0) return 1;
     if (test_vulkan_options_and_scaled_rt_validation() != 0) return 1;
     if (test_game_data_prep() != 0) return 1;
-    std::printf("[PASS] unit_config_and_launcher: config JSON, controls sync, audio volume/mute, FXAA+AF16+2x RT Vulkan validation, STFS/XEX2 prep OK\n");
+    if (test_recomp_launcher_support() != 0) return 1;
+    std::printf("[PASS] unit_config_and_launcher: config JSON, controls sync, audio volume/mute, FXAA+AF16+2x RT Vulkan validation, STFS/XEX2 prep, RecompLauncher OK\n");
     return 0;
 }
