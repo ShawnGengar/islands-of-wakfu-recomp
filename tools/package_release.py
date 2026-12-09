@@ -31,7 +31,8 @@ CONTENUTO DELLA CARTELLA
   * saves/               -> Cartella dei salvataggi locali.
   * runtime/             -> Motore ricompilato, shader Vulkan 1.3 precompilati e
                             decoder audio XMA2 (FFmpeg). Non spostare o eliminare.
-  * wakfu_config.json    -> Impostazioni video/audio salvate dal Launcher.
+  * recomplauncher.json  -> Manifesto di integrazione per RecompLauncher.
+  * wakfu_config.json    -> Creato automaticamente al salvataggio delle impostazioni.
 
 COME AVVIARE IL GIOCO (PRIMA CONFIGURAZIONE)
 --------------------------------------------
@@ -106,8 +107,9 @@ def package_release(repo_root: Path, build_dir: Path, out_dir: Path) -> None:
     launcher_exe = build_dir / "wakfu_launcher.exe"
     recomp_exe = build_dir / "wakfu_recomp.exe"
     shader_cache = build_dir / "shaders" / "shader_cache.bin"
+    recomp_manifest = repo_root / "recomplauncher.json"
 
-    for req in (launcher_exe, recomp_exe, shader_cache):
+    for req in (launcher_exe, recomp_exe, shader_cache, recomp_manifest):
         if not req.is_file():
             raise FileNotFoundError(f"Required build artifact missing: {req}")
 
@@ -130,6 +132,7 @@ def package_release(repo_root: Path, build_dir: Path, out_dir: Path) -> None:
     saves_dir.mkdir(parents=True, exist_ok=True)
 
     shutil.copy2(launcher_exe, out_dir / "wakfu_launcher.exe")
+    shutil.copy2(recomp_manifest, out_dir / "recomplauncher.json")
     shutil.copy2(recomp_exe, runtime_dir / "wakfu_recomp.exe")
     shutil.copy2(shader_cache, runtime_shaders_dir / "shader_cache.bin")
 
@@ -138,23 +141,6 @@ def package_release(repo_root: Path, build_dir: Path, out_dir: Path) -> None:
         shutil.copy2(ffmpeg_dir / dll_name, dst_dll)
         os.chmod(dst_dll, stat.S_IWRITE | stat.S_IREAD)
 
-    default_cfg = {
-        "display_mode": "windowed",
-        "window_width": 1920,
-        "window_height": 1080,
-        "internal_scale": 2.0,
-        "antialiasing": "fxaa",
-        "anisotropic_filtering": 16,
-        "vsync": True,
-        "fps_cap": 60,
-        "show_fps": False,
-        "master_volume": 100,
-        "mute_in_background": False,
-        "skip_intro_logos": False,
-    }
-    (out_dir / "wakfu_config.json").write_text(
-        json.dumps(default_cfg, indent=2) + "\n", encoding="utf-8"
-    )
     (out_dir / "LEGGIMI.txt").write_text(LEGGIMI_TEXT, encoding="utf-8")
     (game_dir / "METTI_QUI_I_FILE_DI_GIOCO.txt").write_text(
         GAME_FOLDER_README, encoding="utf-8"
