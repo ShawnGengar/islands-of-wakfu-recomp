@@ -319,6 +319,11 @@ void hook_XamContentCreateEx(PPCContext& __restrict ctx, uint8_t* /*base*/) {
         return;
     }
 
+    uint32_t content_type = 0U;
+    if (content_data_va != 0 && mem.is_committed(content_data_va + 0x04U, 4)) {
+        content_type = mem.read_u32_be(content_data_va + 0x04U);
+    }
+
     std::string raw_pkg_name;
     if (content_data_va != 0 && mem.is_committed(content_data_va + 0x108U, 4)) {
         raw_pkg_name = read_cstr(mem, content_data_va + 0x108U, 42);
@@ -349,6 +354,9 @@ void hook_XamContentCreateEx(PPCContext& __restrict ctx, uint8_t* /*base*/) {
         if (license_ptr != 0 && mem.is_committed(license_ptr, 4)) {
             mem.write_u32_be(license_ptr, 0xFFFFFFFFU);
         }
+        if (content_type == 1U /* XCONTENTTYPE_SAVEDGAME */) {
+            xs.achievements().notify_save_loaded();
+        }
         ctx.r3.u64 = complete_overlapped(mem, xs.threads(), overlapped_va, kErrSuccess);
         return;
     }
@@ -376,6 +384,9 @@ void hook_XamContentCreateEx(PPCContext& __restrict ctx, uint8_t* /*base*/) {
     }
     if (license_ptr != 0 && mem.is_committed(license_ptr, 4)) {
         mem.write_u32_be(license_ptr, 0xFFFFFFFFU);
+    }
+    if (dir_exists && content_type == 1U /* XCONTENTTYPE_SAVEDGAME */) {
+        xs.achievements().notify_save_loaded();
     }
     ctx.r3.u64 = complete_overlapped(mem, xs.threads(), overlapped_va, kErrSuccess);
 }
@@ -788,9 +799,32 @@ void hook_XamLoaderTerminateTitle(PPCContext& __restrict /*ctx*/, uint8_t* /*bas
 }
 
 // xam!XMsgStartIORequest (503), XMsgStartIORequestEx (508), XMsgCancelIORequest (504), XMsgInProcessCall (500)
+// (app_id=r3, message=r4, overlapped=r5, buffer=r6, buffer_len=r7)
 void hook_XMsgStartIORequest(PPCContext& __restrict ctx, uint8_t* /*base*/) {
     auto& xs = xam_inst();
-    ctx.r3.u64 = complete_overlapped(xs.memory(), xs.threads(), ctx.r5.u32, kErrSuccess);
+    auto& mem = xs.memory();
+    const uint32_t app_id = ctx.r3.u32;
+    const uint32_t message = ctx.r4.u32;
+    const uint32_t overlapped_va = ctx.r5.u32;
+    const uint32_t buffer_va = ctx.r6.u32;
+    const uint32_t buffer_len = ctx.r7.u32;
+
+    // XGI (app 0xFB) XGI_USER_WRITE_ACHIEVEMENTS (0x000B0008):
+    // buffer = { be<uint32_t> count; be<uint32_t> pAchievements; }
+    // pAchievements[i] = XUSER_ACHIEVEMENT { be<uint32_t> dwUserIndex; be<uint32_t> dwAchievementId; }
+    if (app_id == 0xFBU && message == 0x000B0008U &&
+        buffer_va != 0 && buffer_len >= 8U && mem.is_committed(buffer_va, 8U)) {
+        const uint32_t count = std::min<uint32_t>(mem.read_u32_be(buffer_va + 0x00U), 64U);
+        const uint32_t items_va = mem.read_u32_be(buffer_va + 0x04U);
+        if (items_va != 0 && count > 0 && mem.is_committed(items_va, count * 8U)) {
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t ach_id = mem.read_u32_be(items_va + i * 8U + 0x04U);
+                xs.achievements().unlock(ach_id);
+            }
+        }
+    }
+
+    ctx.r3.u64 = complete_overlapped(mem, xs.threads(), overlapped_va, kErrSuccess);
 }
 
 void hook_XMsgCancelIORequest(PPCContext& __restrict ctx, uint8_t* /*base*/) {
@@ -858,7 +892,22 @@ bool XamState::initialize() {
     mem_.write_u8(kExecutionIdAddr + 0x12, 0);
     mem_.write_u8(kExecutionIdAddr + 0x13, 1);
     mem_.write_u32_be(kExecutionIdAddr + 0x14, module_info_.title_id);
+
+    const uint8_t* xdbf_ptr = nullptr;
+    size_t xdbf_size = 0;
+    if (module_info_.xdbf.va != 0 && module_info_.xdbf.size > 0 &&
+        mem_.is_committed(module_info_.xdbf.va, module_info_.xdbf.size)) {
+        xdbf_ptr = mem_.translate(module_info_.xdbf.va);
+        xdbf_size = module_info_.xdbf.size;
+    }
+    const std::filesystem::path saves_root =
+        vfs_ ? vfs_->saves_root() : std::filesystem::absolute("saves");
+    achievements_.initialize(xdbf_ptr, xdbf_size, saves_root / "achievements.json", true);
     return true;
+}
+
+void XamState::shutdown() {
+    achievements_.shutdown();
 }
 
 uint32_t XamState::create_content_enumerator(uint32_t /*user_idx*/, uint32_t content_type) {

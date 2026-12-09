@@ -169,6 +169,9 @@ void Runtime::shutdown() {
     if (input_) {
         input_->shutdown();
     }
+    if (xam_) {
+        xam_->shutdown();
+    }
 
     audio_.reset();
     xam_.reset();
@@ -449,6 +452,9 @@ bool Runtime::run_gpu(const GpuRunOptions& opts, uint32_t* out_exit_code) {
                                 opts.mute_in_background && !window.is_focused());
                             apply_auto_script(completed);
                             apply_intro_skip(completed);
+                            if (xam_) {
+                                xam_->achievements().on_frame();
+                            }
                             vd_->notify_gpu_swap_completed(completed);
                             if (should_stop) {
                                 request_shutdown(0);

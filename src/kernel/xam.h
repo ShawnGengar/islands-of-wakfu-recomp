@@ -1,5 +1,6 @@
 #pragma once
 
+#include "kernel/achievements.h"
 #include "kernel/threading.h"
 
 #include <cstdint>
@@ -56,6 +57,7 @@ public:
              InputManager* input = nullptr);
 
     bool initialize();
+    void shutdown();
     void register_hooks();
 
     void set_vfs(Vfs* vfs) noexcept { vfs_ = vfs; }
@@ -73,6 +75,8 @@ public:
     const LoadedModuleInfo& module_info() const noexcept { return module_info_; }
     Vfs* vfs() const noexcept { return vfs_; }
     InputManager* input() const noexcept { return input_; }
+    AchievementManager& achievements() noexcept { return achievements_; }
+    const AchievementManager& achievements() const noexcept { return achievements_; }
 
 private:
     GuestMemory& mem_;
@@ -81,6 +85,7 @@ private:
     const LoadedModuleInfo& module_info_;
     Vfs* vfs_ = nullptr;
     InputManager* input_ = nullptr;
+    AchievementManager achievements_;
     mutable std::mutex profile_mutex_;
     std::unordered_map<uint64_t, StoredProfileSetting> profile_settings_;
 };

@@ -60,11 +60,17 @@ if(MINGW)
     target_compile_options(wakfu_config PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
+set(RL_ACH_RETROACHIEVEMENTS OFF CACHE BOOL "" FORCE)
+set(RL_ACH_TESTS OFF CACHE BOOL "" FORCE)
+set(RL_ACH_SAMPLES OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/RecompAchievements/sdk)
+
 add_library(wakfu_core STATIC
     src/runtime/log.cpp
     src/runtime/runtime.cpp
     src/memory/guest_memory.cpp
     src/loader/pe_loader.cpp
+    src/kernel/achievements.cpp
     src/kernel/kernel_globals.cpp
     src/kernel/import_stubs.cpp
     src/kernel/memory_manager.cpp
@@ -141,6 +147,7 @@ target_compile_definitions(wakfu_core PUBLIC
 target_link_libraries(wakfu_core PUBLIC
     wakfu_config
     wakfu_recomp_code
+    rl_achievements
     "${WAKFU_VULKAN_SDK}/Lib/vulkan-1.lib"
     user32
     gdi32
@@ -253,6 +260,11 @@ add_executable(test_config_and_launcher
 )
 target_link_libraries(test_config_and_launcher PRIVATE wakfu_core)
 
+add_executable(test_achievements
+    tests/test_achievements.cpp
+)
+target_link_libraries(test_achievements PRIVATE wakfu_core)
+
 add_test(
     NAME timeout_runner_kill
     COMMAND "${Python3_EXECUTABLE}" "${WAKFU_TIMEOUT_RUNNER}" --timeout 2 --expect-timeout -- "${Python3_EXECUTABLE}" -c "import time; time.sleep(30)"
@@ -363,6 +375,12 @@ add_test(
 )
 
 add_test(
+    NAME unit_achievements
+    COMMAND "${Python3_EXECUTABLE}" "${WAKFU_TIMEOUT_RUNNER}" --timeout 25 -- $<TARGET_FILE:test_achievements>
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
+add_test(
     NAME smoke_launcher_selftest
     COMMAND "${Python3_EXECUTABLE}" "${WAKFU_TIMEOUT_RUNNER}" --timeout 25 -- $<TARGET_FILE:wakfu_launcher> --self-test --config "${CMAKE_BINARY_DIR}/test_launcher_cfg.json"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
@@ -381,6 +399,7 @@ set_tests_properties(
     unit_audio
     unit_texture_cache
     unit_config_and_launcher
+    unit_achievements
     smoke_launcher_selftest
     validate_shaders_spirv
     cli_check_loader
